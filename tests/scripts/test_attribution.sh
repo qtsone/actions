@@ -11,7 +11,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ATTRIBUTION_SCRIPT="$ROOT_DIR/git/attribution/scripts/attribution.sh"
 ACTION_YAML="$ROOT_DIR/git/attribution/action.yaml"
 
-# The agent, agent-account and agent-login lists are declared once, in action.yaml, and read from there
+# The agent-account and agent-login lists are declared once, in action.yaml, and read from there
 # rather than copied here. The script deliberately defaults neither, so the action metadata is
 # the only definition — and a test that hard-coded its own copy would keep passing after the
 # list callers actually get had changed.
@@ -27,21 +27,19 @@ action_default_list() {
   ' "$ACTION_YAML"
 }
 
-DEFAULT_AGENTS="$(action_default_list agents)"
 DEFAULT_AGENT_ACCOUNTS="$(action_default_list agent-accounts)"
 DEFAULT_AGENT_LOGINS="$(action_default_list agent-logins)"
 
-# What an agent's branch commits are authored as (company file §10).
-AGENT_AUTHOR="Atlas (QTS agent) <336271639+qtsone-developer@users.noreply.github.com>"
+AGENT_AUTHOR="qtsone-developer <336271639+qtsone-developer@users.noreply.github.com>"
 OWNER_AUTHOR="Iulian Bacalu <ibacalu@icloud.com>"
 
-# The trailer line for a roster name, built from the default roster for the same reason.
-trailer_for() {
-  printf 'Co-authored-by: %s\n' "$(printf '%s\n' "$DEFAULT_AGENTS" | grep "^$1 <")"
-}
-ATLAS="$(trailer_for Atlas)"
-WARDEN="$(trailer_for Warden)"
-JOHN="$(trailer_for John)"
+# Trailer shapes that published history carries from retired agents.
+RETIRED="Co-authored-by: Atlas <340611218+qts-atlas[bot]@users.noreply.github.com>"
+RETIRED_OTHER="Co-authored-by: John <340610452+qts-john[bot]@users.noreply.github.com>"
+RETIRED_NAME_ONLY="Co-Authored-By: Atlas"
+
+STRANGER="Co-authored-by: someone <someone@example.invalid>"
+FOOTER='🤖 Generated with [Claude Code](https://claude.com/claude-code)'
 
 FAILURES=0
 pass() { printf 'PASS: %s\n' "$1"; }
@@ -65,9 +63,7 @@ setup_repo() {
   git -C "$REPO" init -q
   git -C "$REPO" config user.email "contracts@example.invalid"
   git -C "$REPO" config user.name "contract-test"
-  git -C "$REPO" commit -q --allow-empty -m "seed
-
-$ATLAS"
+  git -C "$REPO" commit -q --allow-empty -m "seed"
 }
 
 # Appends one commit whose message is $1, authored by $2 (`Name <email>`, default an agent).
@@ -77,9 +73,9 @@ commit_msg() {
   git -C "$REPO" commit -q --allow-empty --author="${author}" -F - <<< "$message"
 }
 
-# Runs the script over HEAD~1..HEAD with the default lists, a PR opened by an agent, and no
-# cut-over grace. Extra NAME=VALUE arguments override anything set here, because env applies
-# assignments left to right.
+# Runs the script over HEAD~1..HEAD with the default lists and a PR opened by an agent. Extra
+# NAME=VALUE arguments override anything set here, because env applies assignments left to
+# right.
 LAST_OUT=""
 attribution() {
   local base head rc
@@ -90,8 +86,8 @@ attribution() {
     cd "$REPO" || exit 1
     : > "$TEMP_DIR_TO_CLEANUP/summary"
     env -u GITHUB_OUTPUT GITHUB_STEP_SUMMARY="$TEMP_DIR_TO_CLEANUP/summary" \
-      AGENTS="$DEFAULT_AGENTS" AGENT_ACCOUNTS="$DEFAULT_AGENT_ACCOUNTS" \
-      AGENT_LOGINS="$DEFAULT_AGENT_LOGINS" PR_AUTHOR=qtsone-developer LEGACY_TRAILER_UNTIL='' \
+      AGENT_ACCOUNTS="$DEFAULT_AGENT_ACCOUNTS" \
+      AGENT_LOGINS="$DEFAULT_AGENT_LOGINS" PR_AUTHOR=qtsone-developer \
       BASE_SHA="$base" HEAD_SHA="$head" "$@" \
       bash "$ATTRIBUTION_SCRIPT" 2>&1
     script_rc=$?
@@ -102,6 +98,9 @@ attribution() {
   set -e
   return $rc
 }
+
+# What the main-push-attribution callers pass.
+PUSH=(PR_AUTHOR='' PR_BODY='' EXTRA_COAUTHOR_POLICY=warn)
 
 assert_ok() {
   local label="$1"
@@ -142,8 +141,6 @@ main() {
   [[ -f "$ACTION_YAML" ]] || { printf 'FAIL: missing %s\n' "$ACTION_YAML" >&2; exit 1; }
   # A reader that silently returned nothing would make every case below fail on an empty
   # agent list rather than on the behaviour it is testing.
-  [[ "$ATLAS" == *"+qts-atlas[bot]@users.noreply.github.com>" ]] \
-    || { printf 'FAIL: could not read the agents default out of %s\n' "$ACTION_YAML" >&2; exit 1; }
   local agent_email="${AGENT_AUTHOR#*<}"
   [[ $'\n'"$DEFAULT_AGENT_ACCOUNTS"$'\n' == *$'\n'"${agent_email%>}"$'\n'* ]] \
     || { printf 'FAIL: could not read the agent-accounts default out of %s\n' "$ACTION_YAML" >&2; exit 1; }
@@ -154,207 +151,171 @@ main() {
   # The shape every agent commit is supposed to have.
   commit_msg "feat: a change
 
-$ATLAS"
-  assert_ok "a roster name with its email passes"
+Adds the thing."
+  assert_ok_with "0 warning(s)" "an agent commit with no attribution line passes"
+  assert_ok_with "$(git -C "$REPO" rev-parse --short=9 HEAD)" "the summary row names the commit"
+  assert_ok "the same commit passes on main" "${PUSH[@]}"
+
+  # On a pull request no co-author line is accepted, whoever it names.
+  local line
+  for line in "$RETIRED" "$RETIRED_NAME_ONLY" "$STRANGER" \
+    'Co-authored-by: qtsone-developer <developer@qts.one>' \
+    'Co-authored-by: iulian <iulian@iulian-macbook.local>' \
+    'Co-Authored-By: Paperclip <noreply@paperclip.ing>' \
+    'Co-authored-by: Codex <codex@example.invalid>'; do
+    commit_msg "feat: a change
+
+$line"
+    assert_fails_with "a Co-authored-by: line is not allowed" "an agent commit with '$line' fails"
+    assert_fails_with "a Co-authored-by: line is not allowed" \
+      "extra-coauthor-policy=warn does not let a pull request commit carry '$line'" EXTRA_COAUTHOR_POLICY=warn
+  done
   # The sha has to be in the annotation, or a failing PR with twenty commits says nothing
   # about which one to amend.
-  assert_ok_with "$(git -C "$REPO" rev-parse --short=9 HEAD)" "the summary row names the commit"
+  assert_fails_with "::error::$(git -C "$REPO" rev-parse HEAD)" "the co-author error names the sha"
 
-  # The email is what makes GitHub show the co-author; without it the trailer credits nobody.
-  commit_msg "feat: name only
+  local key
+  for key in 'Co-authored-by' 'Co-Authored-By' 'CO-AUTHORED-BY' '  co-authored-by'; do
+    commit_msg "feat: key spelling
 
-Co-authored-by: Atlas"
-  assert_fails_with "has no email" "a roster name without an email fails"
-  assert_fails_with "$ATLAS" "the missing-email error spells out the expected line"
-  commit_msg "feat: wrong email
-
-Co-authored-by: Atlas <atlas@qts.one>"
-  assert_fails_with "wrong email" "a roster name with another email fails"
-  commit_msg "feat: another agent's email
-
-Co-authored-by: Atlas ${WARDEN#*Warden }"
-  assert_fails_with "wrong email" "a roster name with another agent's email fails"
-  commit_msg "feat: email in capitals
-
-$(printf '%s' "$ATLAS" | tr '[:lower:]' '[:upper:]' | sed 's/^CO-AUTHORED-BY: ATLAS/Co-authored-by: Atlas/')"
-  assert_ok "the email is compared case-insensitively"
-
-  commit_msg "feat: no attribution at all"
-  assert_fails_with "missing the required trailer" "a commit with no agent trailer fails"
-  assert_fails_with "$(git -C "$REPO" rev-parse HEAD)" "the missing-trailer error names the sha"
-
-  commit_msg "feat: two agents
-
-$ATLAS
-$WARDEN"
-  assert_fails_with "found 2" "two agent trailers fail"
+$key: someone <someone@example.invalid>"
+    assert_fails_with "a Co-authored-by: line is not allowed" "the key '$key' is recognised"
+  done
 
   # What Claude Code writes unless told otherwise.
   commit_msg "feat: vendor trailer
 
 Co-Authored-By: Claude <noreply@anthropic.com>"
   assert_fails_with "vendor attribution is not allowed" "a vendor trailer fails"
-
-  # The same line matches both the anthropic needle and the Claude trailer name, and must
-  # still be reported once — a doubled annotation reads as two separate problems to fix.
-  commit_msg "feat: vendor trailer alongside a valid one
-
-$ATLAS
-Co-Authored-By: Claude <noreply@anthropic.com>"
+  # The line matches the anthropic needle and the co-author key; a doubled annotation would read
+  # as two separate problems to fix.
   assert_fails_with "1 error(s)" "a vendor trailer carrying the anthropic address is reported once"
+  assert_fails_with "vendor attribution is not allowed" "a vendor trailer fails on main" "${PUSH[@]}"
 
   commit_msg "feat: vendor trailer without the address
 
-$ATLAS
 Co-Authored-By: Claude"
   assert_fails_with "vendor attribution is not allowed" "a bare 'Co-Authored-By: Claude' fails"
+  assert_fails_with "vendor attribution is not allowed" "a bare 'Co-Authored-By: Claude' fails on main" "${PUSH[@]}"
 
-  commit_msg "feat: paperclip
+  commit_msg "feat: vendor footer
 
-$ATLAS
-Co-Authored-By: Paperclip <noreply@paperclip.ing>"
-  assert_fails_with "Paperclip' is not allowed" "a Paperclip trailer fails by default"
-  assert_ok "a Paperclip trailer passes when allow-paperclip-trailer is true" \
-    ALLOW_PAPERCLIP_TRAILER=true
-  # The input tolerates one line, not a pile of them.
-  commit_msg "feat: two paperclips
+$FOOTER"
+  assert_fails_with "vendor attribution is not allowed" "the Claude Code footer in a commit fails"
+  assert_fails_with "vendor attribution is not allowed" "the Claude Code footer fails on main" "${PUSH[@]}"
 
-$ATLAS
-Co-Authored-By: Paperclip <noreply@paperclip.ing>
-Co-Authored-By: Paperclip <noreply@paperclip.ing>"
-  assert_fails_with "tolerates one" "a second Paperclip trailer fails even when allowed" \
-    ALLOW_PAPERCLIP_TRAILER=true
-
-  # The squash puts the PR body on `main` and the merge appends the trailer read from the
-  # branch commits, so any trailer already in the body would land twice or unchecked.
-  commit_msg "feat: clean commit
-
-$ATLAS"
-  assert_ok "a PR body with no trailer passes" PR_BODY='Adds the thing.'
-  assert_fails_with "must not carry a Co-authored-by" "a PR body carrying the correct trailer fails" \
-    PR_BODY=$'Adds the thing.\n\n'"$ATLAS"
-  assert_fails_with "must not carry a Co-authored-by" "a PR body carrying the old name-only trailer fails" \
-    PR_BODY=$'Adds the thing.\n\nCo-Authored-By: Atlas'
-  assert_fails_with "must not carry a Co-authored-by" "a PR body carrying a non-agent co-author fails" \
-    PR_BODY=$'Adds the thing.\n\nCo-authored-by: someone <someone@example.invalid>' EXTRA_COAUTHOR_POLICY=warn
-  assert_fails_with "must not carry a Co-authored-by" "a PR body carrying a Paperclip trailer fails even when allowed" \
-    PR_BODY=$'Adds the thing.\n\nCo-Authored-By: Paperclip <noreply@paperclip.ing>' ALLOW_PAPERCLIP_TRAILER=true
+  commit_msg "feat: clean commit"
+  assert_ok "a PR body with no attribution line passes" PR_BODY='Adds the thing.'
+  for line in "$RETIRED" "$RETIRED_NAME_ONLY" "$STRANGER"; do
+    assert_fails_with "PR body: a Co-authored-by: line is not allowed" "a PR body carrying '$line' fails" \
+      PR_BODY=$'Adds the thing.\n\n'"$line"
+  done
+  assert_fails_with "PR body: a Co-authored-by: line is not allowed" "a body edited in the browser, with CRLF line ends, is read" \
+    PR_BODY=$'Adds the thing.\r\n\r\n'"$STRANGER"$'\r\n'
   # The footer lands in the PR body far more often than in a commit message.
-  assert_fails_with "vendor attribution is not allowed" "the Claude Code footer in the PR body fails" \
-    PR_BODY=$'Adds the thing.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)'
-  assert_fails_with "PR body" "the PR body error is labelled as the PR body" \
-    PR_BODY=$'Adds the thing.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)'
+  assert_fails_with "PR body: vendor attribution is not allowed" "the Claude Code footer in the PR body fails" \
+    PR_BODY=$'Adds the thing.\n\n'"$FOOTER"
   assert_ok "an empty pr-body skips the body check" PR_BODY=''
 
-  # Cut-over: a pull request opened under the old rule has name-only commit trailers and the
-  # trailer in its body. Before legacy-trailer-until both only warn; from that day both fail.
-  commit_msg "feat: opened before the cut-over
+  # A reference to the trailer in prose is not a trailer; only a line that starts with the
+  # key counts, or a PR body explaining the rule could never pass.
+  commit_msg "feat: prose mention
 
-Co-Authored-By: Atlas"
-  assert_ok_with "tolerated until 2999-01-01" "a name-only trailer warns inside the grace window" \
-    LEGACY_TRAILER_UNTIL=2999-01-01 PR_BODY=$'Adds the thing.\n\nCo-Authored-By: Atlas'
-  assert_fails_with "has no email" "a name-only trailer fails once the grace window has passed" \
-    LEGACY_TRAILER_UNTIL=2000-01-01
-  assert_fails_with "must not carry a Co-authored-by" "a body trailer fails once the grace window has passed" \
-    LEGACY_TRAILER_UNTIL=2000-01-01 PR_BODY=$'Adds the thing.\n\n'"$ATLAS"
-  # The grace covers the old agent trailer only; it never lets a stranger into the body.
-  assert_fails_with "must not carry a Co-authored-by" "the grace window does not tolerate a non-agent body co-author" \
-    LEGACY_TRAILER_UNTIL=2999-01-01 PR_BODY=$'Adds the thing.\n\nCo-authored-by: someone <someone@example.invalid>'
-  assert_fails_with "must be a YYYY-MM-DD date" "a malformed legacy-trailer-until is an error" \
-    LEGACY_TRAILER_UNTIL=24/10/2026
+The rule asks for a Co-Authored-By: Claude line to be absent."
+  assert_ok "a mid-line mention of the key is not treated as a trailer" \
+    PR_BODY='The rule asks for no Co-authored-by: line in this body.'
 
-  # The squash commit `main` gets from an owner merge in the browser: the PR body, then the
-  # lines GitHub appends — the agent trailer from the branch commits and the branch author's
-  # host identity. The `push` callers run with extra-coauthor-policy=warn for exactly this.
-  commit_msg "feat: merged in the web UI (#99)
+  # What GitHub appends to a squash commit when the commit author is not the merger.
+  for line in 'Co-authored-by: qtsone-developer <developer@qts.one>' \
+    'Co-authored-by: qtsone-reviewer <336273553+qtsone-reviewer@users.noreply.github.com>' \
+    'Co-authored-by: Atlas (QTS agent) <developer@qts.one>'; do
+    commit_msg "feat: merged in the web UI (#99)
 
 Adds the thing.
 
-$ATLAS
-Co-authored-by: qtsone-developer <developer@qts.one>"
-  assert_ok_with "::warning::" "GitHub-appended lines on a web-UI squash are tolerated on main" \
-    PR_AUTHOR='' PR_BODY='' EXTRA_COAUTHOR_POLICY=warn
-  commit_msg "feat: merged by Warden (#100)
+$line"
+    assert_ok_with "::warning::" "the GitHub-appended '$line' is tolerated on main" "${PUSH[@]}"
+    assert_fails_with "a Co-authored-by: line is not allowed" "the same line fails on main under the default policy" \
+      PR_AUTHOR='' PR_BODY=''
+  done
+  for line in 'Co-authored-by: stranger <developer@qts.one>' \
+    'Co-authored-by: qtsone-developer <stranger@example.invalid>' \
+    'Co-authored-by: iulian <iulian@iulian-macbook.local>' \
+    'Co-authored-by: Paperclip <noreply@paperclip.ing>'; do
+    commit_msg "feat: stranger on main (#100)
 
-Adds the thing.
+$line"
+    assert_fails_with "a Co-authored-by: line is not allowed" "'$line' fails on main" "${PUSH[@]}"
+  done
 
-$ATLAS"
-  assert_ok "a Warden squash with the one appended trailer passes on main" PR_AUTHOR='' PR_BODY=''
+  # A push to main can bring in commits that carry the trailer of a retired agent, one or
+  # several, and nobody can amend them.
+  commit_msg "feat: from a retired agent (#101)
 
-  commit_msg "feat: two agents on main (#101)
+$RETIRED
+$RETIRED_OTHER
+$RETIRED"
+  assert_ok_with "::warning::" "retired agent trailers only warn on main" "${PUSH[@]}"
+  assert_ok_with "3 warning(s)" "each retired agent trailer is reported on main whatever the policy" \
+    PR_AUTHOR='' PR_BODY=''
+  commit_msg "feat: from a retired agent, name only (#102)
 
-Adds the thing.
+$RETIRED_NAME_ONLY"
+  assert_ok_with "::warning::" "a retired agent trailer without an address only warns on main" "${PUSH[@]}"
+  commit_msg "feat: retired agent beside a stranger (#103)
 
-$JOHN
-$ATLAS"
-  assert_ok "a main squash with two distinct roster pairs passes" PR_AUTHOR='' PR_BODY=''
-  commit_msg "feat: duplicate on main (#102)
+$RETIRED
+$STRANGER"
+  assert_fails_with "1 error(s)" "a retired agent trailer does not cover a stranger beside it" "${PUSH[@]}"
 
-$ATLAS
-$ATLAS"
-  assert_fails_with "duplicate agent trailer" "the same roster pair twice on main fails" PR_AUTHOR='' PR_BODY=''
-  commit_msg "feat: stranger on main (#103)
-
-$ATLAS
-Co-authored-by: stranger <stranger@example.invalid>"
-  assert_fails_with "extra co-author" "a non-roster pair beside a roster pair on main fails" \
-    PR_AUTHOR='' PR_BODY='' EXTRA_COAUTHOR_POLICY=warn
-  commit_msg "feat: spoofed host on main (#104)
-
-$ATLAS
-Co-authored-by: stranger <developer@qts.one>"
-  assert_fails_with "extra co-author" "a stranger using an agent-account email still fails on main" \
-    PR_AUTHOR='' PR_BODY='' EXTRA_COAUTHOR_POLICY=warn
-  commit_msg "feat: agent author on main (#105)
-
-$ATLAS
-Co-authored-by: Atlas (QTS agent) <developer@qts.one>"
-  assert_ok_with "::warning::" "a GitHub-appended agent git author is tolerated on main" \
-    PR_AUTHOR='' PR_BODY='' EXTRA_COAUTHOR_POLICY=warn
-  commit_msg "feat: Paperclip on main (#104)
-
-$ATLAS
-Co-authored-by: Paperclip <noreply@paperclip.ing>"
-  assert_fails_with "not a roster pair on main" "the Paperclip compatibility option cannot add a main co-author" \
-    PR_AUTHOR='' PR_BODY='' ALLOW_PAPERCLIP_TRAILER=true
-
-  # Only agent work is checked (owner, QTS-1381). A person's or a bot's commit is skipped
-  # whole, vendor lines included.
-  commit_msg "feat: the owner's own change" "$OWNER_AUTHOR"
-  assert_ok_with "skipped: not an agent account" "an owner commit with no trailer passes"
+  # Only agent work is checked. A person's or a bot's commit is skipped whole, vendor lines
+  # included.
   commit_msg "feat: the owner's own change
 
-🤖 Generated with [Claude Code](https://claude.com/claude-code)
+$STRANGER" "$OWNER_AUTHOR"
+  assert_ok_with "skipped: not an agent account" "an owner commit with a co-author passes"
+  commit_msg "feat: the owner's own change
+
+$FOOTER
 
 Co-Authored-By: Claude <noreply@anthropic.com>" "$OWNER_AUTHOR"
   assert_ok "an owner commit carrying the Claude Code footer passes"
-  commit_msg "chore(deps): bump something" "renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>"
+  commit_msg "chore(deps): bump something
+
+$STRANGER" "renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>"
   assert_ok "a renovate commit passes"
   # The squash identity of an agent PR on `main`, and the email matched case-insensitively.
-  commit_msg "feat: squashed agent PR without a trailer (#101)" "qtsone-developer <developer@qts.one>"
-  assert_fails_with "missing the required trailer" "a developer@qts.one commit without a trailer fails"
-  commit_msg "feat: shouted email" "qtsone-developer <Developer@QTS.one>"
-  assert_fails_with "missing the required trailer" "the author email is matched case-insensitively"
+  commit_msg "feat: squashed agent PR (#101)
+
+$STRANGER" "qtsone-developer <developer@qts.one>"
+  assert_fails_with "a Co-authored-by: line is not allowed" "a developer@qts.one commit is checked"
+  commit_msg "feat: shouted email
+
+$STRANGER" "qtsone-developer <Developer@QTS.one>"
+  assert_fails_with "a Co-authored-by: line is not allowed" "the author email is matched case-insensitively"
   # Scope follows the email: a name is free text, so renaming must neither dodge nor trigger it.
-  commit_msg "feat: agent account under a person's name" "Iulian Bacalu <developer@qts.one>"
-  assert_fails_with "missing the required trailer" "an agent email under another name is still checked"
-  commit_msg "feat: a person under an agent's name" "Atlas (QTS agent) <ibacalu@icloud.com>"
+  commit_msg "feat: agent account under a person's name
+
+$STRANGER" "Iulian Bacalu <developer@qts.one>"
+  assert_fails_with "a Co-authored-by: line is not allowed" "an agent email under another name is still checked"
+  commit_msg "feat: a person under an agent's name
+
+$STRANGER" "qtsone-developer <ibacalu@icloud.com>"
   assert_ok_with "skipped: not an agent account" "an agent name on a person's email is skipped"
-  assert_fails_with "missing the required trailer" "agent-accounts replaces the default list" \
+  assert_fails_with "a Co-authored-by: line is not allowed" "agent-accounts replaces the default list" \
     AGENT_ACCOUNTS='ibacalu@icloud.com'
 
   # The PR body is checked only on a PR an agent account opened.
-  commit_msg "feat: clean commit
-
-$ATLAS"
+  commit_msg "feat: clean commit"
+  local body=$'Adds the thing.\n\n'"$STRANGER"
   assert_ok_with "skipped: not an agent account" "a body co-author on a PR opened by the owner passes" \
-    PR_AUTHOR=ibacalu PR_BODY=$'Adds the thing.\n\nCo-authored-by: someone <someone@example.invalid>'
-  assert_fails_with "must not carry a Co-authored-by" "the same body on a PR opened by qtsone-developer fails" \
-    PR_AUTHOR=qtsone-developer PR_BODY=$'Adds the thing.\n\nCo-authored-by: someone <someone@example.invalid>'
-  assert_fails_with "must not carry a Co-authored-by" "the PR author login is matched case-insensitively" \
-    PR_AUTHOR=QTSone-Reviewer PR_BODY=$'Adds the thing.\n\nCo-authored-by: someone <someone@example.invalid>'
+    PR_AUTHOR=ibacalu PR_BODY="$body"
+  assert_fails_with "PR body: a Co-authored-by: line is not allowed" "the same body on a PR opened by qtsone-developer fails" \
+    PR_AUTHOR=qtsone-developer PR_BODY="$body"
+  assert_fails_with "PR body: a Co-authored-by: line is not allowed" "the PR author login is matched case-insensitively" \
+    PR_AUTHOR=QTSone-Reviewer PR_BODY="$body"
   assert_ok_with "skipped: not an agent account" "an empty pr-author skips the body check" \
-    PR_AUTHOR='' PR_BODY=$'Adds the thing.\n\nCo-authored-by: someone <someone@example.invalid>'
+    PR_AUTHOR='' PR_BODY="$body"
 
   # The squash makes the title the subject on main, so it decides the release; a title the
   # Angular analyzer cannot read, '!' included, ships nothing.
@@ -376,70 +337,10 @@ $ATLAS"
   assert_ok "a title alone is something to check" \
     BASE_SHA="$(git -C "$REPO" rev-parse HEAD)" PR_TITLE='fix: x'
 
-  # No name on the current roster contains a space, so this drives the capability through a
-  # caller-supplied `agents` input — which is how a future multi-word name would arrive — and
-  # not through a default-roster name that a re-org can delete.
-  commit_msg "feat: multi-word agent name
-
-Co-authored-by: Multi Word Agent <multi@example.invalid>"
-  assert_ok "an agent name containing a space passes" \
-    AGENTS=$'Multi Word Agent <multi@example.invalid>\nAtlas <atlas@example.invalid>'
-  assert_fails_with "is not 'Name <email>'" "a roster entry without an email is an error" \
-    AGENTS=$'Multi Word Agent\nAtlas <atlas@example.invalid>'
-
-  # Roster drift is what this action gets wrong when nothing checks it: on the 2026-10-02
-  # re-org the default still rejected John — a live agent whose CI would have gone red on
-  # every caller — and still accepted four terminated personas. Both directions are asserted
-  # against the default list, so the next re-org fails here rather than in a product repo.
-  commit_msg "feat: a renamed agent
-
-$JOHN"
-  assert_ok "a current agent on the default roster passes"
-  commit_msg "feat: a terminated persona
-
-Co-Authored-By: CTO"
-  assert_fails_with "missing the required trailer" "a terminated persona cannot claim authorship"
-
-  commit_msg "feat: house-style key
-
-$ATLAS"
-  assert_ok "a 'Co-authored-by' key is recognised"
-  commit_msg "feat: title-case key
-
-Co-Authored-By: ${ATLAS#Co-authored-by: }"
-  assert_ok "a 'Co-Authored-By' key is recognised"
-  commit_msg "feat: shouting key
-
-CO-AUTHORED-BY: ${ATLAS#Co-authored-by: }"
-  assert_ok "an uppercase 'CO-AUTHORED-BY' key is recognised"
-
-  # A reference to the trailer in prose is not a trailer; only a line that starts with the
-  # key counts, or a PR body explaining the rule could never pass.
-  commit_msg "feat: prose mention
-
-The rule asks for a Co-Authored-By: Claude line to be absent.
-
-$ATLAS"
-  assert_ok "a mid-line mention of the key is not treated as a trailer" \
-    PR_BODY='The rule asks for no Co-authored-by: line in this body.'
-
-  # What GitHub appends to a squash commit when the commit author is not the merger.
-  commit_msg "feat: host identity
-
-$ATLAS
-Co-authored-by: iulian <iulian@iulian-macbook.local>"
-  assert_fails_with "neither an agent nor Paperclip" "a host-identity co-author fails under the default policy"
-  assert_ok_with "::warning::" "a host-identity co-author only warns under extra-coauthor-policy=warn" \
-    EXTRA_COAUTHOR_POLICY=warn
-
   # Configuration mistakes must be loud: each of these would otherwise pass a PR the rule
   # was meant to stop.
   assert_fails_with "must be fail or warn" "an unknown extra-coauthor-policy is an error" \
     EXTRA_COAUTHOR_POLICY=ignore
-  assert_fails_with "must be true or false" "a non-boolean allow-paperclip-trailer is an error" \
-    ALLOW_PAPERCLIP_TRAILER=yes
-  assert_fails_with "agents lists no names" "an empty agents list is an error, not 'accept anything'" \
-    AGENTS='   '
   assert_fails_with "agent-accounts lists no emails" "an empty agent-accounts list is an error, not 'skip everything'" \
     AGENT_ACCOUNTS='   '
   assert_fails_with "agent-logins lists no logins" "an empty agent-logins list is an error, not 'skip every body'" \
@@ -451,26 +352,24 @@ Co-authored-by: iulian <iulian@iulian-macbook.local>"
   assert_fails_with "head-sha is empty" "a base without a head is an error" HEAD_SHA=''
 
   # First push of a branch: GitHub's all-zero `before` must check the head commit, not die.
-  commit_msg "feat: first push on a new branch
-
-$ATLAS"
+  commit_msg "feat: first push on a new branch"
   assert_ok "an all-zero base-sha checks the head commit alone" \
     BASE_SHA=0000000000000000000000000000000000000000
-  commit_msg "feat: first push, unattributed"
-  assert_fails_with "missing the required trailer" "an all-zero base-sha still checks the head commit" \
+  commit_msg "feat: first push, with a co-author
+
+$STRANGER"
+  assert_fails_with "a Co-authored-by: line is not allowed" "an all-zero base-sha still checks the head commit" \
     BASE_SHA=0000000000000000000000000000000000000000
 
   # A range, not just a tip: an offending commit in the middle of a PR must be caught.
   local range_base
   range_base="$(git -C "$REPO" rev-parse HEAD)"
-  commit_msg "feat: one
+  commit_msg "feat: one"
+  commit_msg "feat: two, with a co-author
 
-$ATLAS"
-  commit_msg "feat: two, unattributed"
-  commit_msg "feat: three
-
-$WARDEN"
-  assert_fails_with "missing the required trailer" "every commit in the range is checked, not only the head" \
+$STRANGER"
+  commit_msg "feat: three"
+  assert_fails_with "a Co-authored-by: line is not allowed" "every commit in the range is checked, not only the head" \
     BASE_SHA="$range_base"
   assert_fails_with "across 3 commit(s)" "the range failure reports all three commits as checked" \
     BASE_SHA="$range_base"

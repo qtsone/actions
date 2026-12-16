@@ -1,24 +1,16 @@
 #!/usr/bin/env bash
 #
-# Enforce attribution on the agent-authored commits in a range and on an agent's PR body, and a
-# Conventional Commits title on an agent's PR, because the squash makes it the release subject. Each
-# branch commit carries exactly one `Co-authored-by: <Name> <email>` roster pair. An agent
-# squash commit on `main` may carry several distinct roster pairs, one per contributing agent.
-# The PR body carries no `Co-authored-by:` line: the merge step appends the trailers read from
-# branch commits. Commits and PRs by anyone else are not agent work and are skipped.
+# Keeps co-author and vendor attribution out of the history agents write. A commit by an agent
+# account and the body of a pull request it opened carry no `Co-authored-by:` line and no vendor
+# attribution line. The title of that pull request is a Conventional Commits subject, because the
+# squash makes it the release subject. Commits and pull requests by anyone else are skipped.
 #
 # ⚠️ Scope is decided by author email (`%ae`), never by name: `%an` is free text, so a name
 # allowlist could be dodged by renaming, while setting an agent email only opts into checks.
 #
-# ⚠️ A roster name with the wrong or no email is an error, not a pass: GitHub links a
-# co-author to an account only through the email, so `Co-authored-by: Atlas` alone credits
-# nobody.
-#
 # ⚠️ The checks run before the merge because the lines this rejects are written by tooling,
-# not by a person who can be asked to amend. GitHub appends a `Co-authored-by:` carrying the
-# commit author's host identity to a squash commit whenever that author differs from the
-# merger, and Claude Code appends its own trailer plus a `Generated with [Claude Code]`
-# footer. Once either lands on `main` it is in the published history for good.
+# not by a person who can be asked to amend. Once such a line lands on `main` it is in the
+# published history for good.
 #
 # ⚠️ Written for bash 3.2 (no `mapfile`, no associative arrays, no `${var,,}`) so the same
 # script and its tests run on a macOS workstation as well as on a runner. Keep it that way:
@@ -37,8 +29,11 @@ VENDOR_NEEDLES=(
   'Generated with [Claude Code]'
 )
 
-# The one definition of a title semantic-release's Angular analyzer reads. scripts/squash-merge.sh
-# fetches the same file from qtsone/actions main, so the check and the merge cannot disagree.
+# The address of a retired `qts-<agent>` GitHub App. In a variable because bash 3.2 and 5
+# disagree on quoting a regex literal after `=~`.
+RETIRED_AGENT_EMAIL_RE='^[0-9]+\+qts-[a-z]+\[bot\]@users\.noreply\.github\.com$'
+
+# The one definition of a title semantic-release's Angular analyzer reads.
 TITLE_PATTERN_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/pr-title.ere"
 
 # GitHub sends this as `before` for the first push of a branch: there is no range to walk.
@@ -100,41 +95,33 @@ list_contains() {
   return 1
 }
 
-# GitHub may append a branch author's identity to a web-UI squash. Accept only the known
-# shared account names or an agent's git author name, paired with an agent-account email.
+# GitHub appends the branch author's identity to a squash when someone else merges. Accept only
+# the shared account names or an agent's git author name, paired with an agent-account email.
 is_github_agent_author() {
-  local name="$1" email="$2" agent
+  local name="$1" email="$2"
   list_contains "${email}" "${AGENT_ACCOUNT_LIST[@]}" || return 1
   case "${name}" in
-    qtsone-developer | qtsone-reviewer) return 0 ;;
-    *' (QTS agent)')
-      agent="${name% (QTS agent)}"
-      roster_lookup "${agent}"
-      return $?
-      ;;
+    qtsone-developer | qtsone-reviewer | *' (QTS agent)') return 0 ;;
   esac
   return 1
 }
 
-# Sets ROSTER_INDEX to the position of $1 in ROSTER_NAMES, or -1.
-ROSTER_INDEX=-1
-roster_lookup() {
-  local i
-  ROSTER_INDEX=-1
-  for i in "${!ROSTER_NAMES[@]}"; do
-    [ "${ROSTER_NAMES[$i]}" = "$1" ] || continue
-    ROSTER_INDEX=$i
-    return 0
-  done
-  return 1
+# Commits written while every agent commit named its agent carry `<Name>` alone or with the
+# address of that agent's app. A push to `main` can bring such commits in, and published history
+# cannot be amended.
+is_retired_agent() {
+  local email="$1"
+  [ -z "${email}" ] || [[ "${email}" =~ ${RETIRED_AGENT_EMAIL_RE} ]]
 }
 
 CHECK_LABEL=""
 CHECK_ERRORS=0
 CHECK_RESULT=""
-CHECK_AGENT=""
 
 add_result() {
+  case "; ${CHECK_RESULT}; " in
+    *"; $1; "*) return 0 ;;
+  esac
   if [ -n "${CHECK_RESULT}" ]; then
     CHECK_RESULT="${CHECK_RESULT}; $1"
   else
@@ -148,28 +135,19 @@ target_error() {
   add_result "$2"
 }
 
-# A shape the cut-over still tolerates: a warning while LEGACY_ACTIVE, an error after.
-target_legacy() {
-  if [ "${LEGACY_ACTIVE}" = "true" ]; then
-    emit_warning "${CHECK_LABEL}: $1 (pre-cut-over form, tolerated until ${LEGACY_UNTIL})"
-    add_result "warned: $2"
-  else
-    target_error "$1" "$2"
-  fi
+target_warning() {
+  emit_warning "${CHECK_LABEL}: $1"
+  add_result "warned: $2"
 }
 
-# Inspects one commit message (kind `commit`) or PR body (kind `body`). Sets CHECK_ERRORS,
-# CHECK_RESULT and CHECK_AGENT for the summary row the caller appends.
+# Inspects one commit message or PR body. Sets CHECK_RESULT for the summary row the caller
+# appends.
 check_message() {
-  local label="$1" kind="$2" message="$3"
-  CHECK_LABEL="${label}"
+  CHECK_LABEL="$1"
   CHECK_ERRORS=0
   CHECK_RESULT=""
-  CHECK_AGENT=""
-
-  local agent_hits=0 agent_lines="" duplicate_lines="" paperclip_hits=0 extra_lines="" host_lines=""
-  local -a seen_agents=("")
-  local line lead trimmed lower_key value name email lower_name is_vendor needle expected
+  local message="$2"
+  local line trimmed value name lower_name email is_vendor needle
 
   while IFS= read -r line; do
     is_vendor=0
@@ -180,11 +158,11 @@ check_message() {
         break
       fi
     done
+    # A vendor trailer is one line to remove, so it is one error.
+    [ "${is_vendor}" -eq 0 ] || continue
 
-    lead="${line%%[![:space:]]*}"
-    trimmed="${line#"${lead}"}"
-    lower_key="$(lower "${trimmed}")"
-    case "${lower_key}" in
+    trimmed="$(trim "${line}")"
+    case "$(lower "${trimmed}")" in
       co-authored-by:*) ;;
       *) continue ;;
     esac
@@ -192,99 +170,26 @@ check_message() {
     value="$(trim "${trimmed#*:}")"
     name="${value}"
     email=""
-    case "${name}" in
+    case "${value}" in
       *'<'*)
         name="$(trim "${value%%<*}")"
         email="${value#*<}"
         email="$(lower "$(trim "${email%%>*}")")"
         ;;
     esac
-    lower_name="$(lower "${name}")"
 
+    lower_name="$(lower "${name}")"
     if [ "${lower_name}" = "claude" ] || [ "${lower_name}" = "claude code" ]; then
-      # Already reported when the same line also carried the anthropic address.
-      if [ "${is_vendor}" -eq 0 ]; then
-        target_error "vendor attribution is not allowed: ${line}" "vendor attribution"
-      fi
-    elif [ "${kind}" = "body" ]; then
-      if roster_lookup "${name}"; then
-        target_legacy "the PR body must not carry a Co-authored-by: line; the trailer goes in commit messages and the merge adds it: ${trimmed}" \
-          "trailer in PR body"
-      else
-        target_error "the PR body must not carry a Co-authored-by: line: ${trimmed}" "trailer in PR body"
-      fi
-    elif roster_lookup "${name}"; then
-      expected="Co-authored-by: ${name} <${ROSTER_EMAILS[$ROSTER_INDEX]}>"
-      if [ -z "${email}" ]; then
-        target_legacy "'${name}' has no email, so GitHub credits nobody; expected '${expected}'" "missing email"
-      elif [ "${email}" != "$(lower "${ROSTER_EMAILS[$ROSTER_INDEX]}")" ]; then
-        target_legacy "'${name}' carries the wrong email <${email}>; expected '${expected}'" "wrong email"
-      fi
-      agent_hits=$((agent_hits + 1))
-      if [ "${MAIN_PUSH}" = true ] && list_contains "${name}" "${seen_agents[@]}"; then
-        duplicate_lines="${duplicate_lines} | ${trimmed}"
-      else
-        seen_agents+=("${name}")
-      fi
-      if [ -n "${CHECK_AGENT}" ]; then
-        CHECK_AGENT="${CHECK_AGENT}, ${name}"
-        agent_lines="${agent_lines} | ${trimmed}"
-      else
-        CHECK_AGENT="${name}"
-        agent_lines="${trimmed}"
-      fi
-    elif [ "${lower_name}" = "paperclip" ]; then
-      paperclip_hits=$((paperclip_hits + 1))
+      target_error "vendor attribution is not allowed: ${line}" "vendor attribution"
+    elif [ "${MAIN_PUSH}" = true ] && is_retired_agent "${email}"; then
+      target_warning "retired agent co-author: ${trimmed}" "retired agent co-author"
+    elif [ "${MAIN_PUSH}" = true ] && [ "${POLICY}" = warn ] \
+      && is_github_agent_author "${name}" "${email}"; then
+      target_warning "GitHub-appended agent-account co-author: ${trimmed}" "GitHub-appended co-author"
     else
-      if [ "${MAIN_PUSH}" = true ] && [ "${POLICY}" = warn ] && \
-        [ -n "${email}" ] && is_github_agent_author "${name}" "${email}"; then
-        host_lines="${host_lines} | ${trimmed}"
-      elif [ -n "${extra_lines}" ]; then
-        extra_lines="${extra_lines} | ${trimmed}"
-      else
-        extra_lines="${trimmed}"
-      fi
+      target_error "a Co-authored-by: line is not allowed, remove it: ${trimmed}" "co-author line"
     fi
   done <<< "${message}"
-
-  if [ "${kind}" = "body" ]; then
-    :
-  elif [ "${agent_hits}" -eq 0 ]; then
-    target_error "missing the required trailer line 'Co-authored-by: <Name> <email>' for one of: ${AGENTS_SUMMARY} (pairs in the action's agents input)" \
-      "missing agent trailer"
-  elif [ "${MAIN_PUSH}" = true ] && [ -n "${duplicate_lines}" ]; then
-    target_error "duplicate agent trailer on main:${duplicate_lines}" "duplicate agent trailer"
-  elif [ "${MAIN_PUSH}" = false ] && [ "${agent_hits}" -gt 1 ]; then
-    target_error "expected exactly one agent trailer, found ${agent_hits}: ${agent_lines}" \
-      "duplicate agent trailer"
-  fi
-
-  if [ "${paperclip_hits}" -gt 0 ]; then
-    if [ "${MAIN_PUSH}" = true ]; then
-      target_error "'Co-Authored-By: Paperclip' is not a roster pair on main" "paperclip trailer"
-    elif [ "${ALLOW_PAPERCLIP}" = "true" ]; then
-      if [ "${paperclip_hits}" -gt 1 ]; then
-        target_error "allow-paperclip-trailer tolerates one 'Co-Authored-By: Paperclip' line, found ${paperclip_hits}" \
-          "duplicate paperclip trailer"
-      fi
-    else
-      target_error "'Co-Authored-By: Paperclip' is not allowed while allow-paperclip-trailer is false" \
-        "paperclip trailer"
-    fi
-  fi
-
-  if [ -n "${extra_lines}" ]; then
-    if [ "${POLICY}" = "fail" ] || [ "${MAIN_PUSH}" = true ]; then
-      target_error "co-author naming neither an agent nor Paperclip: ${extra_lines}" "extra co-author"
-    else
-      emit_warning "${label}: co-author naming neither an agent nor Paperclip: ${extra_lines}"
-      add_result "warned: extra co-author"
-    fi
-  fi
-  if [ -n "${host_lines}" ]; then
-    emit_warning "${label}: GitHub-appended agent-account co-author:${host_lines}"
-    add_result "warned: GitHub-appended co-author"
-  fi
 
   if [ "${CHECK_ERRORS}" -gt 0 ]; then
     CHECK_RESULT="fail: ${CHECK_RESULT}"
@@ -297,35 +202,9 @@ check_message() {
 
 ROWS=""
 add_row() {
-  ROWS="${ROWS}| $1 | $2 | $3 | $4 |
+  ROWS="${ROWS}| $1 | $2 | $3 |
 "
 }
-
-parse_list "${AGENTS:-}"
-[ "${#PARSED_LIST[@]}" -gt 0 ] || fatal "agents lists no names — refusing to accept every trailer"
-ROSTER_NAMES=()
-ROSTER_EMAILS=()
-# In a variable because bash 3.2 and 5 disagree on quoting a regex literal after `=~`.
-roster_entry_re='^(.*[^[:space:]])[[:space:]]+<([^<>[:space:]]+@[^<>[:space:]]+)>$'
-for entry in "${PARSED_LIST[@]}"; do
-  [[ "${entry}" =~ ${roster_entry_re} ]] \
-    || fatal "agents entry '${entry}' is not 'Name <email>' — a name without its email credits nobody"
-  ROSTER_NAMES+=("${BASH_REMATCH[1]}")
-  ROSTER_EMAILS+=("${BASH_REMATCH[2]}")
-done
-AGENTS_SUMMARY="$(printf '%s, ' "${ROSTER_NAMES[@]}")"
-AGENTS_SUMMARY="${AGENTS_SUMMARY%, }"
-
-LEGACY_UNTIL="$(trim "${LEGACY_TRAILER_UNTIL:-}")"
-LEGACY_ACTIVE=false
-if [ -n "${LEGACY_UNTIL}" ]; then
-  [[ "${LEGACY_UNTIL}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] \
-    || fatal "legacy-trailer-until must be a YYYY-MM-DD date or empty, got '${LEGACY_UNTIL}'"
-  # ISO dates order lexically, so a string comparison is a date comparison.
-  if [[ "$(date -u +%Y-%m-%d)" < "${LEGACY_UNTIL}" ]]; then
-    LEGACY_ACTIVE=true
-  fi
-fi
 
 # An empty allowlist would skip every commit and pass everything, silently.
 parse_list "${AGENT_ACCOUNTS:-}"
@@ -335,12 +214,6 @@ AGENT_ACCOUNT_LIST=("${PARSED_LIST[@]}")
 parse_list "${AGENT_LOGINS:-}"
 [ "${#PARSED_LIST[@]}" -gt 0 ] || fatal "agent-logins lists no logins — refusing to skip every PR body"
 AGENT_LOGIN_LIST=("${PARSED_LIST[@]}")
-
-ALLOW_PAPERCLIP="$(trim "${ALLOW_PAPERCLIP_TRAILER:-false}")"
-case "${ALLOW_PAPERCLIP}" in
-  true | false) ;;
-  *) fatal "allow-paperclip-trailer must be true or false, got '${ALLOW_PAPERCLIP}'" ;;
-esac
 
 POLICY="$(trim "${EXTRA_COAUTHOR_POLICY:-fail}")"
 case "${POLICY}" in
@@ -395,22 +268,22 @@ while IFS= read -r sha; do
   if ! list_contains "$(git log -1 --format='%ae' "${sha}")" "${AGENT_ACCOUNT_LIST[@]}"; then
     skipped_count=$((skipped_count + 1))
     printf '%s (%s): skipped: not an agent account\n' "${sha}" "${author}"
-    add_row "\`${sha:0:9}\`" "${author}" "—" "skipped: not an agent account"
+    add_row "\`${sha:0:9}\`" "${author}" "skipped: not an agent account"
     continue
   fi
-  check_message "${sha}" commit "$(git log -1 --format='%B' "${sha}")"
-  add_row "\`${sha:0:9}\`" "${author}" "${CHECK_AGENT:-—}" "${CHECK_RESULT}"
+  check_message "${sha}" "$(git log -1 --format='%B' "${sha}")"
+  add_row "\`${sha:0:9}\`" "${author}" "${CHECK_RESULT}"
 done <<< "${commits}"
 
 body_checked=0
 if [ -n "$(trim "${pr_body}")" ]; then
   if [ "${pr_by_agent}" = "true" ]; then
     body_checked=1
-    check_message "PR body" body "${pr_body}"
-    add_row "PR body" "${pr_author}" "${CHECK_AGENT:-—}" "${CHECK_RESULT}"
+    check_message "PR body" "${pr_body}"
+    add_row "PR body" "${pr_author}" "${CHECK_RESULT}"
   else
     printf 'PR body (%s): skipped: not an agent account\n' "${pr_author:-no PR author}"
-    add_row "PR body" "${pr_author:-—}" "—" "skipped: not an agent account"
+    add_row "PR body" "${pr_author:-—}" "skipped: not an agent account"
   fi
 fi
 
@@ -419,21 +292,21 @@ if [ -n "$(trim "${pr_title}")" ]; then
   if [ "${pr_by_agent}" = "true" ]; then
     title_checked=1
     if [[ "${pr_title}" =~ ${title_re} ]]; then
-      add_row "PR title" "${pr_author}" "—" "pass"
+      add_row "PR title" "${pr_author}" "pass"
     else
       emit_error "PR title: '${pr_title}' is not a Conventional Commits subject, so semantic-release ships nothing from it. It must match ${title_re}, e.g. 'fix(auth): refresh expired sessions (QTS-123)'. A breaking change is a 'BREAKING CHANGE:' paragraph in the body, not '!'."
-      add_row "PR title" "${pr_author}" "—" "fail: not a Conventional Commits title"
+      add_row "PR title" "${pr_author}" "fail: not a Conventional Commits title"
     fi
   else
     printf 'PR title (%s): skipped: not an agent account\n' "${pr_author:-no PR author}"
-    add_row "PR title" "${pr_author:-—}" "—" "skipped: not an agent account"
+    add_row "PR title" "${pr_author:-—}" "skipped: not an agent account"
   fi
 fi
 
 {
   printf '### Attribution check\n\n'
-  printf '| Target | Author | Agent trailer | Result |\n'
-  printf '| --- | --- | --- | --- |\n'
+  printf '| Target | Author | Result |\n'
+  printf '| --- | --- | --- |\n'
   printf '%s' "${ROWS}"
 } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 
