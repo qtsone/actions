@@ -8,10 +8,11 @@
   "schedule": ["before 8am on monday"],
   "prConcurrentLimit": 3,
   "automerge": false,
+  "osvVulnerabilityAlerts": true,
   "packageRules": [
     {
       "description": [
-        "Most poisoned releases are found within days. Security fixes do not wait, and neither do our own packages."
+        "Like the npm preset above, for Python: most poisoned releases are found within days. Images, actions and changes to a lock file alone have no such wait. A fix for a known vulnerability does not wait."
       ],
       "matchDatasources": ["pypi"],
       "matchUpdateTypes": ["major", "minor", "patch"],
@@ -19,12 +20,13 @@
       "internalChecksFilter": "strict"
     },
     {
+      "description": ["Our own packages do not wait."],
       "matchPackageNames": ["@qtsone/**"],
       "minimumReleaseAge": null
     },
     {
       "description": [
-        "One pull request for everything below a major, because separate ones change the same lock file and invalidate each other's review. The limit of 0 keeps it out of prConcurrentLimit: open majors must never hold back the small updates."
+        "One pull request for everything below a major, because separate ones change the same lock file and invalidate each other's review. The limit of 0 lets it open whatever else is open: majors must never hold back the small updates."
       ],
       "matchUpdateTypes": ["minor", "patch", "pin", "pinDigest", "digest"],
       "groupName": "non-major dependencies",
