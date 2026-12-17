@@ -155,7 +155,8 @@ Overlay image reference mutation and Git writeback for release deployment flow.
 ## Renovate preset
 
 `renovate/default.json` holds the Renovate settings that all qtsone repositories share: one pull request a week for everything below a
-major, at most 3 open ones for majors, and no automerge. A repository uses it with one line and adds only what is true for itself:
+major, at most 3 open ones for majors, three days of age for a new npm or PyPI version, and no automerge. A repository uses it with one
+line and adds only what is true for itself:
 
 ```json
 {

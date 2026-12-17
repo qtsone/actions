@@ -3,12 +3,25 @@
   "description": [
     "The Renovate settings of every qtsone repository. A repository extends this file and adds only what is true for itself."
   ],
-  "extends": ["config:recommended"],
+  "extends": ["config:recommended", "security:minimumReleaseAgeNpm"],
   "timezone": "Europe/Bucharest",
   "schedule": ["before 8am on monday"],
   "prConcurrentLimit": 3,
   "automerge": false,
   "packageRules": [
+    {
+      "description": [
+        "Most poisoned releases are found within days. Security fixes do not wait, and neither do our own packages."
+      ],
+      "matchDatasources": ["pypi"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "minimumReleaseAge": "3 days",
+      "internalChecksFilter": "strict"
+    },
+    {
+      "matchPackageNames": ["@qtsone/**"],
+      "minimumReleaseAge": null
+    },
     {
       "description": [
         "One pull request for everything below a major, because separate ones change the same lock file and invalidate each other's review. The limit of 0 keeps it out of prConcurrentLimit: open majors must never hold back the small updates."
