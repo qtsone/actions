@@ -152,23 +152,6 @@ Overlay image reference mutation and Git writeback for release deployment flow.
     github-token: ${{ secrets.GITHUB_TOKEN }}
 ```
 
-## Contributing
-
-This repository uses its own release action for automated releases. When contributing:
-
-1. Follow [Conventional Commits](https://www.conventionalcommits.org/) specification
-2. Create a feature branch from `main`
-3. Submit a pull request
-4. Once merged, the release workflow will automatically:
-   - Analyze commits
-   - Determine version bump
-   - Generate CHANGELOG
-   - Create GitHub release
-
-## License
-
-MIT
-
 ## Renovate preset
 
 `renovate/default.json` holds the Renovate settings that all qtsone repositories share: one pull request a week for everything below a
@@ -186,3 +169,20 @@ Renovate reads it from `main`, so a merge here changes every repository with its
 ```sh
 npx --yes --package renovate -- renovate-config-validator --strict renovate/default.json
 ```
+
+## Contributing
+
+This repository uses its own release action for automated releases. When contributing:
+
+1. Follow [Conventional Commits](https://www.conventionalcommits.org/) specification
+2. Create a feature branch from `main`
+3. Submit a pull request
+4. Once merged, the release workflow will automatically:
+   - Analyze commits
+   - Determine version bump
+   - Generate CHANGELOG
+   - Create GitHub release
+
+## License
+
+MIT
