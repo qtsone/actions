@@ -1,34 +1,6 @@
 name: "Git Attribution"
-description: "Require one roster co-author per agent branch commit, distinct roster co-authors on main squashes, none in PR bodies, and a Conventional Commits PR title"
+description: "Reject co-author and vendor attribution lines in agent commits and PR bodies, and require a Conventional Commits PR title"
 inputs:
-  agents:
-    description: >-
-      Newline-separated roster, one `Name <email>` per line. A commit trailer naming a roster
-      agent must carry exactly that email; the name is compared exactly, the email
-      case-insensitively. An entry without an email is an error, and so is an empty list.
-      The default is the nine attribution-only GitHub Apps (QTS-1381): the email is the bot
-      user's no-reply address, `<bot user id>+qts-<agent>[bot]@users.noreply.github.com`, with
-      the id from `gh api '/users/qts-<agent>%5Bbot%5D' -q .id` (not the app id). A retired
-      persona must be removed from it, or a terminated identity can still claim authorship.
-    required: false
-    default: |
-      Zeus <340610040+qts-zeus[bot]@users.noreply.github.com>
-      Lex <340610672+qts-lex[bot]@users.noreply.github.com>
-      John <340610452+qts-john[bot]@users.noreply.github.com>
-      Anvil <340610824+qts-anvil[bot]@users.noreply.github.com>
-      Casa <340610943+qts-casa[bot]@users.noreply.github.com>
-      Relay <340611066+qts-relay[bot]@users.noreply.github.com>
-      Atlas <340611218+qts-atlas[bot]@users.noreply.github.com>
-      Sentinel <340611552+qts-sentinel[bot]@users.noreply.github.com>
-      Warden <340611405+qts-warden[bot]@users.noreply.github.com>
-  legacy-trailer-until:
-    description: >-
-      Cut-over grace, a UTC `YYYY-MM-DD`. Before that day the pre-cut-over shapes only warn:
-      a roster name with no or another email in a commit, and a roster trailer in the PR body.
-      From that day they fail. Empty disables the grace. Exists so pull requests opened under
-      the old `Co-Authored-By: <Name>` rule can merge; it is deleted once the date passes.
-    required: false
-    default: "2026-10-24"
   base-sha:
     description: >-
       Exclusive start of the range to check. Defaults to the pull request base; on `push`
@@ -56,7 +28,7 @@ inputs:
   pr-author:
     description: >-
       Login of the pull request author. The body and title are checked only when it is on
-      `agent-logins`; empty (a `push` caller) skips both.
+      `agent-logins`; empty (a `push` caller) skips both and turns on the `main` tolerances.
     required: false
     default: ${{ github.event.pull_request.user.login }}
   agent-accounts:
@@ -81,21 +53,12 @@ inputs:
     default: |
       qtsone-developer
       qtsone-reviewer
-  allow-paperclip-trailer:
-    description: >-
-      When `true`, one `Co-Authored-By: Paperclip <noreply@paperclip.ing>` line is tolerated
-      in addition to the agent trailer. Exists so that reversing the company ruling on the
-      Paperclip trailer is a one-line change in each caller.
-    required: false
-    default: "false"
   extra-coauthor-policy:
     description: >-
-      `fail` or `warn`, governing a commit's `Co-authored-by:` line naming neither an agent
-      nor Paperclip. A `push`-on-`main` caller sets `warn` to tolerate GitHub-appended lines
-      whose name identifies a shared account or agent git author and whose email belongs to a
-      known agent account; unknown pairs still fail on `main`.
-      On branch commits, `warn` keeps its general warning behavior. The PR body fails on any
-      such line regardless.
+      `fail` or `warn`. A `push`-on-`main` caller sets `warn` to tolerate the
+      `Co-authored-by:` line GitHub appends to a squash, when its name identifies a shared
+      account or an agent git author and its email belongs to `agent-accounts`. Any other line
+      fails either way, and on a pull request the input changes nothing.
     required: false
     default: "fail"
 runs:
@@ -107,8 +70,6 @@ runs:
       # title are attacker-controlled text, and `${{ }}` substitution would splice them into
       # the script the runner executes.
       env:
-        AGENTS: ${{ inputs.agents }}
-        LEGACY_TRAILER_UNTIL: ${{ inputs.legacy-trailer-until }}
         BASE_SHA: ${{ inputs.base-sha }}
         HEAD_SHA: ${{ inputs.head-sha }}
         PR_BODY: ${{ inputs.pr-body }}
@@ -116,6 +77,5 @@ runs:
         PR_AUTHOR: ${{ inputs.pr-author }}
         AGENT_ACCOUNTS: ${{ inputs.agent-accounts }}
         AGENT_LOGINS: ${{ inputs.agent-logins }}
-        ALLOW_PAPERCLIP_TRAILER: ${{ inputs.allow-paperclip-trailer }}
         EXTRA_COAUTHOR_POLICY: ${{ inputs.extra-coauthor-policy }}
       run: ${{ github.action_path }}/scripts/attribution.sh
