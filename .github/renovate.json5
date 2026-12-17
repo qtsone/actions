@@ -1,11 +1,11 @@
 {
   $schema: 'https://docs.renovatebot.com/renovate-schema.json',
   extends: [
-    'config:recommended',
+    'github>qtsone/actions//renovate/default',
     ':semanticCommits',
   ],
 
-  // `config:recommended` pulls in `:ignoreModulesAndTests`, which skips any path containing
+  // The shared preset pulls in `:ignoreModulesAndTests`, which skips any path containing
   // `tests/`. That would silently drop docker/tests/action.yaml — a published action, and the
   // only home of the hadolint and trivy pins — along with tests/scripts/install_yq.sh.
   ignorePresets: [':ignoreModulesAndTests'],
