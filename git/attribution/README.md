@@ -16,7 +16,7 @@ Squash commits of agent pull requests keep the `qtsone-developer` author on `mai
 For each agent-account commit in `base-sha..head-sha`, and for `pr-body` when `pr-author` is an agent login:
 
 - Rejects **any** `Co-authored-by:` line, whoever it names.
-- Rejects any line containing `noreply@anthropic.com` or `Generated with [Claude Code]`, and any `Co-Authored-By: Claude` trailer.
+- Rejects any line containing `noreply@anthropic.com` or `Generated with [Claude Code]`, and any trailer whose name starts with the word `Claude` or `Codex`.
 
 For `pr-title`, when `pr-author` is an agent login:
 
@@ -117,7 +117,7 @@ A repository that gates merges on this check needs the workflow to run on **ever
 | Condition | Behaviour |
 | --- | --- |
 | `Co-authored-by:` line in an agent commit or an agent's PR body | fails: `a Co-authored-by: line is not allowed` |
-| `noreply@anthropic.com`, `Generated with [Claude Code]`, or a `Co-Authored-By: Claude` trailer | fails: `vendor attribution is not allowed`, on `main` too |
+| `noreply@anthropic.com`, `Generated with [Claude Code]`, or a trailer that names Claude or Codex | fails: `vendor attribution is not allowed`, on `main` too |
 | Line GitHub appended on `main` for an agent account | warns with `extra-coauthor-policy: warn`, fails with `fail` |
 | Retired agent trailer on `main` | warns |
 | Agent PR title not matching `pr-title.ere` | fails: `not a Conventional Commits subject`, with the pattern and a correct example |

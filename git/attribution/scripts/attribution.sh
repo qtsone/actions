@@ -110,8 +110,18 @@ is_github_agent_author() {
 # address of that agent's app. A push to `main` can bring such commits in, and published history
 # cannot be amended.
 is_retired_agent() {
-  local email="$1"
+  local name="$1" email="$2"
+  [ -n "${name}" ] || return 1
   [ -z "${email}" ] || [[ "${email}" =~ ${RETIRED_AGENT_EMAIL_RE} ]]
+}
+
+# The first word decides, because tooling adds a model name after it. Without this a vendor
+# trailer with no address would pass on `main` as a retired agent's.
+is_vendor_name() {
+  case "$(lower "$1")" in
+    claude | 'claude '* | codex | 'codex '*) return 0 ;;
+  esac
+  return 1
 }
 
 CHECK_LABEL=""
@@ -147,7 +157,7 @@ check_message() {
   CHECK_ERRORS=0
   CHECK_RESULT=""
   local message="$2"
-  local line trimmed value name lower_name email is_vendor needle
+  local line trimmed value name email is_vendor needle
 
   while IFS= read -r line; do
     is_vendor=0
@@ -178,10 +188,9 @@ check_message() {
         ;;
     esac
 
-    lower_name="$(lower "${name}")"
-    if [ "${lower_name}" = "claude" ] || [ "${lower_name}" = "claude code" ]; then
+    if is_vendor_name "${name}"; then
       target_error "vendor attribution is not allowed: ${line}" "vendor attribution"
-    elif [ "${MAIN_PUSH}" = true ] && is_retired_agent "${email}"; then
+    elif [ "${MAIN_PUSH}" = true ] && is_retired_agent "${name}" "${email}"; then
       target_warning "retired agent co-author: ${trimmed}" "retired agent co-author"
     elif [ "${MAIN_PUSH}" = true ] && [ "${POLICY}" = warn ] \
       && is_github_agent_author "${name}" "${email}"; then

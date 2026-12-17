@@ -162,7 +162,7 @@ Adds the thing."
     'Co-authored-by: qtsone-developer <developer@qts.one>' \
     'Co-authored-by: iulian <iulian@iulian-macbook.local>' \
     'Co-Authored-By: Paperclip <noreply@paperclip.ing>' \
-    'Co-authored-by: Codex <codex@example.invalid>'; do
+    'Co-authored-by:'; do
     commit_msg "feat: a change
 
 $line"
@@ -192,11 +192,15 @@ Co-Authored-By: Claude <noreply@anthropic.com>"
   assert_fails_with "1 error(s)" "a vendor trailer carrying the anthropic address is reported once"
   assert_fails_with "vendor attribution is not allowed" "a vendor trailer fails on main" "${PUSH[@]}"
 
-  commit_msg "feat: vendor trailer without the address
+  # Without an address the line has the shape of a retired agent's, which `main` tolerates.
+  for line in 'Co-Authored-By: Claude' 'Co-Authored-By: Claude Opus 4.5' 'Co-authored-by: Codex' \
+    'Co-authored-by: Codex <codex@example.invalid>'; do
+    commit_msg "feat: vendor trailer without the anthropic address
 
-Co-Authored-By: Claude"
-  assert_fails_with "vendor attribution is not allowed" "a bare 'Co-Authored-By: Claude' fails"
-  assert_fails_with "vendor attribution is not allowed" "a bare 'Co-Authored-By: Claude' fails on main" "${PUSH[@]}"
+$line"
+    assert_fails_with "vendor attribution is not allowed" "'$line' fails"
+    assert_fails_with "vendor attribution is not allowed" "'$line' fails on main" "${PUSH[@]}"
+  done
 
   commit_msg "feat: vendor footer
 
@@ -241,7 +245,8 @@ $line"
   for line in 'Co-authored-by: stranger <developer@qts.one>' \
     'Co-authored-by: qtsone-developer <stranger@example.invalid>' \
     'Co-authored-by: iulian <iulian@iulian-macbook.local>' \
-    'Co-authored-by: Paperclip <noreply@paperclip.ing>'; do
+    'Co-authored-by: Paperclip <noreply@paperclip.ing>' \
+    'Co-authored-by:'; do
     commit_msg "feat: stranger on main (#100)
 
 $line"
