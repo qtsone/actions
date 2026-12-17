@@ -1,3 +1,15 @@
+# [1.14.0](https://github.com/qtsone/actions/compare/v1.13.1...v1.14.0) (2026-12-17)
+
+
+### Bug Fixes
+
+* **git/attribution:** reject vendor trailers without an address on main ([cd7f1f9](https://github.com/qtsone/actions/commit/cd7f1f9f2b2c00110b2c97b9255b27905848f1c6))
+
+
+### Features
+
+* **git/attribution:** reject every co-author line in agent commits and PR bodies ([e0a5397](https://github.com/qtsone/actions/commit/e0a539732551f0109162b776adb1417768c52968))
+
 ## [1.13.1](https://github.com/qtsone/actions/compare/v1.13.0...v1.13.1) (2026-11-04)
 
 
