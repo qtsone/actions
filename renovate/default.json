@@ -1,0 +1,30 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "The Renovate settings of every qtsone repository. A repository extends this file and adds only what is true for itself."
+  ],
+  "extends": ["config:recommended"],
+  "timezone": "Europe/Bucharest",
+  "schedule": ["before 8am on monday"],
+  "prConcurrentLimit": 3,
+  "automerge": false,
+  "packageRules": [
+    {
+      "description": [
+        "One pull request for everything below a major, because separate ones change the same lock file and invalidate each other's review. The limit of 0 keeps it out of prConcurrentLimit: open majors must never hold back the small updates."
+      ],
+      "matchUpdateTypes": ["minor", "patch", "pin", "pinDigest", "digest"],
+      "groupName": "non-major dependencies",
+      "prConcurrentLimit": 0
+    },
+    {
+      "description": [
+        "Alone and without a wait, so that a reviewer can check the changed components on the product's screens before the merge."
+      ],
+      "matchPackageNames": ["@qtsone/ui"],
+      "groupName": "@qtsone/ui",
+      "schedule": ["at any time"],
+      "prConcurrentLimit": 0
+    }
+  ]
+}

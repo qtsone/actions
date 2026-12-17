@@ -168,3 +168,21 @@ This repository uses its own release action for automated releases. When contrib
 ## License
 
 MIT
+
+## Renovate preset
+
+`renovate/default.json` holds the Renovate settings that all qtsone repositories share: one pull request a week for everything below a
+major, at most 3 open ones for majors, and no automerge. A repository uses it with one line and adds only what is true for itself:
+
+```json
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["github>qtsone/actions//renovate/default"]
+}
+```
+
+Renovate reads it from `main`, so a merge here changes every repository with its next run. Check a change first:
+
+```sh
+npx --yes --package renovate -- renovate-config-validator --strict renovate/default.json
+```
