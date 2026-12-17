@@ -152,6 +152,25 @@ Overlay image reference mutation and Git writeback for release deployment flow.
     github-token: ${{ secrets.GITHUB_TOKEN }}
 ```
 
+## Renovate preset
+
+`renovate/default.json` holds the Renovate settings that all qtsone repositories share: one pull request a week for everything below a
+major, a new one for a major only while fewer than 3 are open, three days of age for a new npm or PyPI version, and no automerge. A fix
+for a vulnerability in the OSV database comes at once and alone. A repository uses it with one line and adds only what is true for itself:
+
+```json
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["github>qtsone/actions//renovate/default"]
+}
+```
+
+Renovate reads it from `main`, so a merge here changes every repository with its next run. Check a change first:
+
+```sh
+npx --yes --package renovate -- renovate-config-validator --strict renovate/default.json
+```
+
 ## Contributing
 
 This repository uses its own release action for automated releases. When contributing:
